@@ -182,7 +182,14 @@ final class HistoryNoteView: NSControl {
       let destination = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
       NSGraphicsContext.saveGraphicsState()
       path.addClip()
-      thumbnail.draw(in: destination, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+      thumbnail.draw(
+        in: destination,
+        from: .zero,
+        operation: .sourceOver,
+        fraction: 1,
+        respectFlipped: true,
+        hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)]
+      )
       NSGraphicsContext.restoreGraphicsState()
     } else {
       ShelfDrawing.symbol("photo", in: NSRect(x: rect.midX - 13, y: rect.midY - 13, width: 26, height: 26), color: secondary)
