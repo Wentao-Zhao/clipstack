@@ -92,6 +92,7 @@ enum PinnedImageAppTests {
       snapshot(pin, name: "pinned-image-hover")
       expect(button("复制图片", in: secondWindow.contentView!)?.isHiddenOrHasHiddenAncestor == true,
              "hovering one pin does not show tools on another")
+      checkWheelZoom(in: firstWindow, otherWindow: secondWindow)
       copyButton.performClick(nil)
       expect(PasteboardWriter.images.last === first, "toolbar copies its own original image")
       pin.mouseExited(with: tracking(.mouseExited, in: firstWindow))
@@ -130,6 +131,69 @@ enum PinnedImageAppTests {
 
     print(failures == 0 ? "PASS: \(checks) AppKit interaction checks" : "FAIL: \(failures) of \(checks) checks")
     exit(failures == 0 ? 0 : 1)
+  }
+
+  private static func checkWheelZoom(in window: NSWindow, otherWindow: NSWindow) {
+    guard let pin = window.contentView as? PinnedImageFrameView,
+          let otherPin = otherWindow.contentView as? PinnedImageFrameView else {
+      expect(false, "both windows have an independent pinned image view")
+      return
+    }
+    pin.layoutSubtreeIfNeeded()
+    otherPin.layoutSubtreeIfNeeded()
+    let image = pin.imageView
+    let initialImage = pin.convert(image.bounds, from: image)
+    let initialWindow = window.frame
+    let initialToolbar = pin.ocrAnchor
+    let otherImage = otherPin.imageView.frame
+    let pointer = NSPoint(x: initialImage.width * 0.32, y: initialImage.height * 0.65)
+    let resizeCorner = NSPoint(x: pin.bounds.maxX - 7, y: pin.bounds.minY + 7)
+    let resizeHandle = pin.hitTest(resizeCorner)
+
+    func scroll(_ vertical: Int32, horizontal: Int32 = 0, momentum: Int64 = 0,
+                units: CGScrollEventUnit = .line) -> NSRect {
+      let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                          wheel1: vertical, wheel2: horizontal, wheel3: 0)!
+      event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+      let screen = window.convertPoint(toScreen: pin.convert(pointer, to: nil))
+      event.location = CGPoint(x: screen.x, y: CGDisplayBounds(CGMainDisplayID()).height - screen.y)
+      pin.hitTest(pointer)?.scrollWheel(with: NSEvent(cgEvent: event)!)
+      pin.layoutSubtreeIfNeeded()
+      return pin.convert(image.bounds, from: image)
+    }
+
+    let enlarged = scroll(1)
+    expect(enlarged.width > initialImage.width, "scrolling up enlarges the displayed image")
+    expect(abs(enlarged.width / enlarged.height - initialImage.width / initialImage.height) < 0.001,
+           "wheel zoom preserves image proportions")
+    expect(abs((pointer.x - enlarged.minX) / enlarged.width -
+               (pointer.x - initialImage.minX) / initialImage.width) < 0.001 &&
+           abs((pointer.y - enlarged.minY) / enlarged.height -
+               (pointer.y - initialImage.minY) / initialImage.height) < 0.001,
+           "the image point under the pointer stays anchored while zooming in")
+    expect(window.frame.equalTo(initialWindow) && pin.ocrAnchor.equalTo(initialToolbar) &&
+           pin.hitTest(resizeCorner) === resizeHandle, "wheel zoom keeps the pin and its controls stationary")
+    expect(otherPin.imageView.frame.equalTo(otherImage), "wheel zoom affects only the addressed pin")
+    expect(scroll(0, horizontal: 5).equalTo(enlarged), "horizontal scrolling leaves image zoom unchanged")
+    expect(scroll(1, horizontal: 8, units: .pixel).equalTo(enlarged), "mostly horizontal trackpad swipes leave image zoom unchanged")
+    expect(scroll(5, momentum: 2, units: .pixel).equalTo(enlarged), "trackpad momentum leaves image zoom unchanged")
+    let trackpadZoom = scroll(20, units: .pixel)
+    expect(trackpadZoom.width > enlarged.width, "precise vertical trackpad scrolling enlarges the image")
+    _ = scroll(-20, units: .pixel)
+    let restored = scroll(-1)
+    expect(abs(restored.width - initialImage.width) < 0.01 && abs(restored.minX - initialImage.minX) < 0.01,
+           "equal opposite scrolling returns the image to its initial fit")
+    let reduced = scroll(-1)
+    expect(reduced.width < initialImage.width && abs(reduced.midX - initialImage.midX) < 0.01 &&
+           abs(reduced.midY - initialImage.midY) < 0.01, "scrolling down shrinks the image within the original viewport")
+    let minimum = scroll(-10000)
+    expect(minimum.width > 0 && minimum.width < reduced.width && scroll(-10000).equalTo(minimum),
+           "wheel zoom stops at a nonzero minimum")
+    expect(pin.hitTest(resizeCorner) === resizeHandle,
+           "the original resize handle remains available after the image shrinks")
+    let maximum = scroll(10000)
+    expect(maximum.width.isFinite && maximum.width > initialImage.width && scroll(10000).equalTo(maximum),
+           "wheel zoom stops at a finite maximum")
   }
 
   private static func expect(_ condition: @autoclosure () -> Bool, _ description: String) {
