@@ -8,28 +8,19 @@ final class PinnedImageFrameView: NSView {
   let imageView: NSImageView = PinnedImageView()
   var ocrAnchor: NSRect { toolbar.frame }
 
-  private let viewport = PinnedImageViewport()
-  private let toolbar = NSView()
+  private let toolbar = PinnedImageToolbar()
   private let resizeHandle = PinnedImageResizeHandle()
   private var pointerTracking: NSTrackingArea?
-  private var zoom: CGFloat = 1
-  // Fractional image coordinates at the center of the viewport, including across window resizes.
-  private var imageCenter = NSPoint(x: 0.5, y: 0.5)
 
   init(image: NSImage) {
     super.init(frame: .zero)
-    viewport.wantsLayer = true
-    viewport.clipsToBounds = true
-    viewport.layer?.cornerRadius = 10
-    viewport.layer?.masksToBounds = true
-    addSubview(viewport)
-
     imageView.image = image
     imageView.imageScaling = .scaleProportionallyUpOrDown
     imageView.wantsLayer = true
+    imageView.layer?.cornerRadius = 10
     imageView.layer?.masksToBounds = true
     imageView.setAccessibilityLabel("置顶截图")
-    viewport.addSubview(imageView)
+    addSubview(imageView)
     addSubview(resizeHandle)
 
     toolbar.wantsLayer = true
@@ -57,6 +48,7 @@ final class PinnedImageFrameView: NSView {
       button.action = tool.2
       toolbar.addSubview(button)
     }
+    toolTip = "拖动移动 · 滚轮缩放 · 右下角调整大小"
   }
 
   @available(*, unavailable)
@@ -70,23 +62,18 @@ final class PinnedImageFrameView: NSView {
   override func layout() {
     super.layout()
     let size = Self.fit(imageView.image?.size ?? bounds.size, in: bounds.size)
-    viewport.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+    let imageFrame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
                             width: size.width, height: size.height)
-    let imageSize = NSSize(width: size.width * zoom, height: size.height * zoom)
-    imageView.frame = NSRect(x: viewport.bounds.midX - imageSize.width * imageCenter.x,
-                             y: viewport.bounds.midY - imageSize.height * imageCenter.y,
-                             width: imageSize.width, height: imageSize.height)
-    imageView.layer?.cornerRadius = zoom < 1 ? 10 : 0
-
+    imageView.frame = imageFrame
     let width: CGFloat = 88
     let height: CGFloat = 28
     toolbar.frame = NSRect(
-      x: max(bounds.minX + 6, viewport.frame.maxX - width - 6),
-      y: max(bounds.minY + 4, viewport.frame.maxY - height - 6),
+      x: max(bounds.minX + 6, imageFrame.maxX - width - 6),
+      y: max(bounds.minY + 4, imageFrame.maxY - height - 6),
       width: width, height: height
     )
     resizeHandle.frame = NSRect(
-      x: max(bounds.minX, viewport.frame.maxX - 14), y: viewport.frame.minY, width: 14, height: 14
+      x: max(bounds.minX, imageFrame.maxX - 14), y: imageFrame.minY, width: 14, height: 14
     )
   }
 
@@ -105,33 +92,32 @@ final class PinnedImageFrameView: NSView {
   override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
 
   override func scrollWheel(with event: NSEvent) {
-    guard let window, event.momentumPhase.isEmpty,
+    guard let window, let screen = window.screen, event.momentumPhase.isEmpty,
           event.scrollingDeltaY.isFinite, event.scrollingDeltaY != 0,
           abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) else { return }
-    // Keep upward physical wheel motion mapped to zoom in with either system scroll direction.
+    // Match PinShot: wheel zoom resizes the floating window around the pointer.
     let delta = event.scrollingDeltaY * (event.isDirectionInvertedFromDevice ? -1 : 1)
+    let frame = window.frame
+    let visible = screen.visibleFrame
+    guard frame.width > 0, frame.height > 0, visible.width > 0, visible.height > 0 else { return }
+    let anchor = event.window == nil
+      ? NSPoint(x: frame.midX, y: frame.midY)
+      : window.convertPoint(toScreen: event.locationInWindow)
+    let ratio = frame.width / frame.height
+    let maximumWidth = min(visible.width, visible.height * ratio)
+    let minimumWidth = min(max(window.minSize.width, window.minSize.height * ratio), maximumWidth)
     let exponent = min(max(delta * (event.hasPreciseScrollingDeltas ? 0.008 : 0.12), -4), 4)
-    let nextZoom = min(max(zoom * exp(exponent), 0.25), 4)
-    guard nextZoom != zoom else { return }
-
-    layoutSubtreeIfNeeded()
-    let frame = viewport.frame
-    guard frame.width > 0, frame.height > 0 else { return }
-    // AppKit expresses events without an associated window in screen coordinates.
-    let windowPoint = event.window == nil ? window.convertPoint(fromScreen: event.locationInWindow)
-                                          : event.locationInWindow
-    let pointer = convert(windowPoint, from: nil)
-    let offsetX = min(max((pointer.x - frame.midX) / frame.width, -0.5), 0.5)
-    let offsetY = min(max((pointer.y - frame.midY) / frame.height, -0.5), 0.5)
-    let shift = 1 / zoom - 1 / nextZoom
-    // Keep the pointer's image point in place while keeping the viewport covered above fit.
-    let halfVisible = min(0.5, 0.5 / nextZoom)
-    imageCenter = NSPoint(
-      x: min(max(imageCenter.x + offsetX * shift, halfVisible), 1 - halfVisible),
-      y: min(max(imageCenter.y + offsetY * shift, halfVisible), 1 - halfVisible)
+    let width = min(max(frame.width * exp(exponent), minimumWidth), maximumWidth)
+    let height = width / ratio
+    let fractionX = min(max((anchor.x - frame.minX) / frame.width, 0), 1)
+    let fractionY = min(max((anchor.y - frame.minY) / frame.height, 0), 1)
+    let resizedFrame = NSRect(
+      x: min(max(anchor.x - width * fractionX, visible.minX), visible.maxX - width),
+      y: min(max(anchor.y - height * fractionY, visible.minY), visible.maxY - height),
+      width: width,
+      height: height
     )
-    zoom = nextZoom
-    needsLayout = true
+    window.setFrame(resizedFrame, display: true)
   }
 
   static func fit(_ image: NSSize, in bounds: NSSize) -> NSSize {
@@ -145,21 +131,20 @@ final class PinnedImageFrameView: NSView {
   @objc private func closePin() { onClose?() }
 }
 
-private final class PinnedImageViewport: NSView {
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    let hit = super.hitTest(point)
-    return hit === self ? nil : hit
-  }
-}
-
 private final class PinnedImageView: NSImageView {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+  override func scrollWheel(with event: NSEvent) { superview?.scrollWheel(with: event) }
+}
+
+private final class PinnedImageToolbar: NSView {
+  override func scrollWheel(with event: NSEvent) { superview?.scrollWheel(with: event) }
 }
 
 private final class PinnedImageToolButton: NSButton {
   override var mouseDownCanMoveWindow: Bool { false }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override func scrollWheel(with event: NSEvent) { superview?.scrollWheel(with: event) }
 }
 
 private final class PinnedImageResizeHandle: NSView {
